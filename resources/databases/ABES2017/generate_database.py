@@ -1,75 +1,23 @@
 #!/usr/bin/env python3
 
-# Module to index and access "Atlas Brasileiro de Energia Solar - 2ª Edição",
-# available at http://labren.ccst.inpe.br/atlas_2017.html
+# This script generates the ABES.dbm file from the original "Atlas Brasileiro
+# de Energia Solar - 2ª Edição" database
+# (available at http://labren.ccst.inpe.br/atlas_2017.html). Generated file is
+# used by solmap to quickly query the solar incidence over the year for a given
+# latidude and longitue. Requires dbfread module and takes a looong time to run.
 
 import os
-import dbm
-import struct
+import sys
+
+# Setup import path
+sys.path.append(os.path.dirname(os.path.realpath(__file__)) + '/../../pylib')
+
 import array
-import datetime
 import math
-
-import daytimes
 import ephem
-
-dbm_file = os.path.dirname(os.path.realpath(__file__)) + '/../../build/ABES.dbm'
-
-# This function maps latitude/longitude coordinate space to a coordinate space where
-# integer values matches the values stored in the database. Integer values
-# in new coordinate space is used as key entries in the hash indexed
-# database.
-def coords2key(latitude, longitude):
-    latitude = 10.0 * (latitude - 0.0995)
-    longitude = 10.0 * (longitude - 0.051)
-    return (latitude, longitude)
-
-# Inverse operation:
-def key2coords(key):
-    latitude = (key[0] / 10.0) + 0.0995
-    longitude = (key[1] / 10.0) + 0.051
-    return latitude, longitude
-
-# Interface to DBM database handling the data encoding.
-class IndexedStorage:
-    def __init__(self, filename, mode='r'):
-        self.db = dbm.open(filename, mode)
-
-    def __setitem__(self, key, data):
-        direct_normal, diffuse = data
-        assert(len(direct_normal) == 12)
-        assert(len(diffuse) == 12)
-
-        self.db[self.encode_key(key)] = (
-            direct_normal.tobytes() +
-            diffuse.tobytes()
-        )
-
-    def __getitem__(self, key):
-        value = self.db[self.encode_key(key)]
-        assert(len(value) == 12*4*2)
-
-        direct_normal = array.array('f')
-        direct_normal.frombytes(value[:48])
-
-        diffuse = array.array('f')
-        diffuse.frombytes(value[48:])
-
-        return direct_normal, diffuse
-
-    def __enter__(self):
-        pass
-
-    def __exit__(*args):
-        del self.db
-
-    @staticmethod
-    def encode_key(key):
-        return struct.pack('hh', *key)
-
-# Returns the mean irration per month in a given location:
-def get_montly_irradiation(latitude, longitude):
-    pass # TODO: implement
+import datetime
+import daytimes
+import ABES2017 as ABES
 
 def energy2power(date, days, mean_energy):
     assert(len(days) == 4*365+1)
@@ -127,7 +75,7 @@ month_keys = [
 ]
 
 def extract_row_data(record):
-    float_key = coords2key(record['LAT'], record['LON'])
+    float_key = ABES.coords2key(record['LAT'], record['LON'])
     key = tuple(map(round, float_key))
     assert(all((math.fabs(k - fk) < 1e-8 for k, fk in zip(key, float_key))))
 
@@ -136,7 +84,7 @@ def extract_row_data(record):
 
 def convert_to_power(args):
     key, dirn, diff = args
-    coords = key2coords(key)
+    coords = ABES.key2coords(key)
 
     obs = ephem.Observer()
     obs.lat = str(coords[0])
@@ -159,7 +107,7 @@ def create_indexed_database(direct_normal_dbf, diffuse_dbf):
     from dbfread import DBF
     import multiprocessing.pool
 
-    storage = IndexedStorage(dbm_file, 'n')
+    storage = ABES.IndexedStorage(ABES.dbm_file, 'n')
 
     dirnorm = dict(map(extract_row_data, DBF(direct_normal_dbf)))
     diffuse = dict(map(extract_row_data, DBF(diffuse_dbf)))
@@ -175,12 +123,29 @@ def create_indexed_database(direct_normal_dbf, diffuse_dbf):
         storage[key] = (pdir, pdif)
 
         print(i, '/', len(dirnorm))
-        print(key, key2coords(key))
+        print(key, ABES.key2coords(key))
         print(pdir)
         print(pdif)
         print('\n')
         i += 1
 
 if __name__ == '__main__':
-    import sys
-    create_indexed_database(sys.argv[1], sys.argv[2])
+    if len(sys.argv) < 3:
+        print("""
+Error: missing parameters.
+
+Usage:
+    {} <path to direct_normal_means.dbf> <path to diffuse_means.dbf>
+
+You can download DIRECT_NORMAL.zip and DIFFUSE.zip from:
+ http://labren.ccst.inpe.br/atlas_2017.html
+""".format(sys.argv[0]))
+    elif os.path.isfile(ABES.dbm_file):
+        print("""
+Error: database file already exists.\n
+If you are sure you want to regenerate the database,
+please delete the following file and try again:
+ {}
+""".format(ABES.dbm_file))
+    else:
+        create_indexed_database(sys.argv[1], sys.argv[2])
